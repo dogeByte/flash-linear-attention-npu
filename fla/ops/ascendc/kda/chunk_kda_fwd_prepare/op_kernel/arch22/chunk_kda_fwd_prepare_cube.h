@@ -159,7 +159,7 @@ template<uint32_t Norm,uint32_t Gate> class Cube {
         // issue them before waiting for Vector's Lower/Aqk publication.
     }
     __aicore__ inline void InversePair() {
-        if constexpr(Norm==0 || Gate==0) {
+        {
             for(uint32_t lane=0;lane<2;++lane) {
                 if(!w_.active[lane])continue;
                 uint64_t base=GmLane(core_,slot_,lane);
@@ -169,26 +169,6 @@ template<uint32_t Norm,uint32_t Gate> class Cube {
             }
             CopiesReady();
             if constexpr(Gate!=0)if(w_.rows>32)MergePair<32>(0);
-        } else {
-            for(uint32_t lane=0;lane<2;++lane) {
-                if(!w_.active[lane])continue;
-                uint64_t base=GmLane(core_,slot_,lane);auto source=Gm<bfloat16_t>(a_.workspace+base);
-                PublishCache(source);
-                CopyNz(L1(lane,P),source[Lower/2],64,64);
-                CopyNz(L1(lane,Power),source[Lower/2],64,64);
-                CopyNz(L1(lane,X),source[Eye/2],64,64);
-                if(!identityReady_[lane]) {
-                    CopyNz(L1(lane,I),source[Eye/2],64,64);identityReady_[lane]=true;
-                }
-            }
-            CopiesReady();
-            for(uint32_t iteration=0;iteration<4;++iteration) {
-                PackedLeavesPair(false,iteration==3);
-                if(iteration!=3)PackedLeavesPair(true,false);
-            }
-            if(w_.rows>16)MergePair<16>(0);
-            if(w_.rows>48)MergePair<16>(32);
-            if(w_.rows>32)MergePair<32>(0);
         }
     }
     __aicore__ inline void PreloadWu(uint32_t lane) {
