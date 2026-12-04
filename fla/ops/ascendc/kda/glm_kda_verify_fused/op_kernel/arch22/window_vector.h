@@ -166,14 +166,14 @@ public:
             const uint32_t count=len*Width, pitch=d.heads*Width;
             const uint64_t offset=(uint64_t(first)*d.heads+head)*Width;
             const uint64_t voff=(uint64_t(first)*3*d.heads+2*d.heads+head)*Width;
-            const uint64_t mergedStride=3ull*pitch+d.heads+2*Width;
+            const uint64_t mergedStride=d.betaStride;
             auto pV=packed, pGate=pV[Window*Width], pBeta=pGate[Window*Width];
             DataCopy(allProduct,product,4*count);
             if (!d.localCoeffSlots) DataCopy(coeff,weights,len*CoeffWidth);
             DataCopy(constant,gamma,Width);
             LoadRows(pV,qkv[voff],len,3ull*pitch);
             LoadRows(pGate,gate[offset],len,pitch);
-            const uint64_t betaStart=uint64_t(first)*mergedStride+3ull*pitch+head;
+            const uint64_t betaStart=uint64_t(first)*mergedStride+d.betaOffset+head;
             if ((mergedStride & 15)==0 && mergedStride/16<=65536) {
                 DataCopy(pBeta,merged[betaStart & ~uint64_t(15)],
                          DataCopyParams{uint16_t(len),1,uint16_t(mergedStride/16-1),0});

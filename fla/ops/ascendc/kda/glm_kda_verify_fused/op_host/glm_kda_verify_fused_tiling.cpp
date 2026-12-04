@@ -17,28 +17,38 @@ bool Shape(gert::TilingContext *ctx, unsigned index, std::initializer_list<int64
     return true;
 }
 
+template <int64_t (*ResolvePostConvCheckpoint)(gert::TilingContext *, int64_t, int64_t &) = nullptr>
 ge::graphStatus Tile(gert::TilingContext *ctx)
 {
+    constexpr bool postConv = ResolvePostConvCheckpoint != nullptr;
     const auto &g = ctx->GetInputShape(1)->GetOriginShape();
     const auto &pages = ctx->GetInputShape(9)->GetOriginShape();
     const auto &state = ctx->GetInputShape(7)->GetOriginShape();
     const auto &record = ctx->GetInputShape(10)->GetOriginShape();
-    if (g.GetDimNum() != 3 || pages.GetDimNum() != 1 || state.GetDimNum() != 4 || record.GetDimNum() != 4)
+    if (g.GetDimNum() != 3 || pages.GetDimNum() != 1 || state.GetDimNum() != (postConv ? 1 : 4) || record.GetDimNum() != 4)
         return ge::GRAPH_FAILED;
     int64_t t=g.GetDim(0), n=g.GetDim(1), b=pages.GetDim(0), m=state.GetDim(0), r=record.GetDim(0), s=record.GetDim(2);
     if (n <= 0 || b <= 0 || t <= 0 || m <= 0 || r < b || s <= 0 || t > INT32_MAX ||
-        n > INT32_MAX / 384 || b > INT32_MAX / n || s > INT32_MAX || m > INT32_MAX ||
+        n > INT32_MAX / 384 || b > INT32_MAX / n || s > INT32_MAX || (!postConv && m > INT32_MAX) ||
         !Shape(ctx,0,{t,3,n,128}) || !Shape(ctx,1,{t,n,128}) || !Shape(ctx,2,{t,n,128}) ||
-        !Shape(ctx,3,{t,3*n*128+n+256}) || !Shape(ctx,4,{n}) || !Shape(ctx,5,{n*128}) || !Shape(ctx,6,{128}) ||
-        !Shape(ctx,7,{m,n,128,128}) || !Shape(ctx,8,{b+1}) || !Shape(ctx,10,{r,n,s,128}) ||
+        !Shape(ctx,4,{n}) || !Shape(ctx,5,{n*128}) || !Shape(ctx,6,{128}) ||
+        (!postConv && !Shape(ctx,7,{m,n,128,128})) || !Shape(ctx,8,{b+1}) || !Shape(ctx,10,{r,n,s,128}) ||
         !Shape(ctx,11,{r,n,s,256}) || !Shape(ctx,12,{r,n,s,128}) || !Shape(ctx,13,{r,n,s,128}))
         return ge::GRAPH_FAILED;
+    const int64_t betaStride = postConv ? (n + 15) / 16 * 16 : 3*n*128+n+256;
+    if (!Shape(ctx,3,{t,betaStride})) return ge::GRAPH_FAILED;
     auto attrs = ctx->GetAttrs();
     auto raw = ctx->GetRawTilingData();
     if (!attrs || !attrs->GetFloat(0) || !attrs->GetFloat(1) || !raw ||
         raw->GetCapacity() < sizeof(GlmKdaVerifyFusedTiling)) return ge::GRAPH_FAILED;
+    int64_t pageStride = n * 128 * 128;
+    if constexpr (postConv) {
+        m = ResolvePostConvCheckpoint(ctx, m, pageStride);
+        if (m <= 0 || m > INT32_MAX) return ge::GRAPH_FAILED;
+    }
     GlmKdaVerifyFusedTiling data{uint32_t(b),uint32_t(n),uint32_t(t),uint32_t(m),uint32_t(s),
-                                 *attrs->GetFloat(0),*attrs->GetFloat(1)};
+                                 *attrs->GetFloat(0),*attrs->GetFloat(1),uint32_t(betaStride),
+                                 uint32_t(postConv ? 0 : 3*n*128),uint64_t(pageStride)};
     auto platform = platform_ascendc::PlatformAscendC(ctx->GetPlatformInfo());
     raw->SetDataSize(sizeof(data));
     if (ctx->GetInputDesc(7)->GetDataType() == ge::DT_BF16 && s == glm_verify::Window && (b >= 8 || n == 64)) {
@@ -75,4 +85,6 @@ ge::graphStatus Tile(gert::TilingContext *ctx)
 struct CompileInfo {};
 ge::graphStatus Prepare(gert::TilingParseContext *) { return ge::GRAPH_SUCCESS; }
 }
-IMPL_OP_OPTILING(GlmKdaVerifyFused).Tiling(Tile).TilingParse<CompileInfo>(Prepare);
+#ifndef GLM_KDA_VERIFY_POST_CONV_TILING
+IMPL_OP_OPTILING(GlmKdaVerifyFused).Tiling(Tile<>).TilingParse<CompileInfo>(Prepare);
+#endif

@@ -47,7 +47,8 @@ public:
             auto layoutA=tla::MakeLayout(tla::MakeShape(rows,Width),tla::MakeStride(int64_t(Width),tla::Int<1>{}));
             auto layoutB=tla::MakeLayout(tla::MakeShape(Width,Width),tla::MakeStride(tla::Int<1>{},int64_t(Width)));
             auto ta=tla::MakeTensor(a,layoutA,Catlass::Arch::PositionGM{});
-            auto tb=tla::MakeTensor(state[(uint64_t(page)*d.heads+head)*Width*Width],layoutB,Catlass::Arch::PositionGM{});
+            const uint64_t offset=uint64_t(page)*d.checkpointPageStride+uint64_t(head)*Width*Width;
+            auto tb=tla::MakeTensor(state[offset],layoutB,Catlass::Arch::PositionGM{});
             auto tc=tla::MakeTensor(c,layoutA,Catlass::Arch::PositionGM{});
             mm(ta,tb,tc,Catlass::GemmCoord(rows,Width,Width));
         }

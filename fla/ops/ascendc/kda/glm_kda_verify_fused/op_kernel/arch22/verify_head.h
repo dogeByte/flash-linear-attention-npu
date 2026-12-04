@@ -74,7 +74,7 @@ public:
             }
             float alpha;
             { // CopyIn: checkpoint and head constants are reused for the whole window.
-                uint64_t offset=(uint64_t(page)*d.heads+head)*StateSize;
+                uint64_t offset=uint64_t(page)*d.checkpointPageStride+uint64_t(head)*StateSize;
                 if constexpr (IsSameType<State,float>::value) {
                     DataCopy(h,state[offset],StateSize);
                 } else {
@@ -94,7 +94,7 @@ public:
                 uint64_t th=uint64_t(t)*d.heads+head, off=th*D;
                 uint64_t qoff=(uint64_t(t)*3*d.heads+head)*D;
                 uint64_t rec=(uint64_t(task)*d.capacity+uint32_t(t-first))*D;
-                uint64_t betaOffset=uint64_t(t)*(3ull*d.heads*D+d.heads+2*D)+uint64_t(3)*d.heads*D+head;
+                uint64_t betaOffset=uint64_t(t)*d.betaStride+d.betaOffset+head;
                 float betaValue;
                 { // CopyIn: preserve the convolved raw K before normalization.
                     DataCopy(bf,qkv[qoff],D);
@@ -102,7 +102,7 @@ public:
                     DataCopy(bf[2*D],qkv[qoff+2*d.heads*D],D);
                     DataCopy(bf[3*D],raw[off],D);
                     DataCopy(bf[4*D],gate[off],D);
-                    // The two D-wide projection fields following beta cover the aligned tail.
+                    // Both input layouts cover the entire aligned beta block.
                     DataCopy(bf[8*D],merged[betaOffset & ~uint64_t(15)],16);
                     PipeBarrier<PIPE_ALL>();
                 }

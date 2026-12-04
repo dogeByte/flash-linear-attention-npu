@@ -3,7 +3,11 @@
 #include "arch22/verify_head.h"
 #include "arch22/window_vector.h"
 #include "arch22/window_cube.h"
+#ifdef GLM_KDA_VERIFY_POST_CONV_KERNEL
+extern "C" __global__ __aicore__ void glm_kda_verify_post_conv(GM_ADDR qkv, GM_ADDR raw, GM_ADDR gate,
+#else
 extern "C" __global__ __aicore__ void glm_kda_verify_fused(GM_ADDR qkv, GM_ADDR raw, GM_ADDR gate,
+#endif
     GM_ADDR merged, GM_ADDR aLog, GM_ADDR bias, GM_ADDR gamma, GM_ADDR state, GM_ADDR starts, GM_ADDR pages,
     GM_ADDR correction, GM_ADDR rawKey, GM_ADDR decay, GM_ADDR key, GM_ADDR gated, GM_ADDR workspace, GM_ADDR tiling)
 {
