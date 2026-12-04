@@ -613,6 +613,84 @@ def npu_recurrent_gated_delta_rule(
     return result
 
 
+def npu_glm_kda_verify_post_conv(qkv, raw_gate, output_gate, beta_logits, a_log, bias, norm_weight,
+                             checkpoint, starts, pages, correction, raw_key, decay_cache,
+                             normalized_key_cache, *, lower_bound, norm_eps):
+    """Run fused Verify and gated RMSNorm on the current NPU stream.
+
+    QKV is post-SiLU BF16 in Q, K, V order. The return is BF16 [T, N, 128].
+    Checkpoint is read in place, with contiguous head matrices and a possibly
+    padded page stride. Replay buffers use request order and are updated in
+    place. Only the first 128 channels in each raw_key record are updated.
+
+    Device int32 starts [B+1] begins at zero and is nondecreasing, with
+    starts[-1] <= T. Adjacent equal starts skip a request. Pages [B] contains
+    physical page IDs; nonpositive/out-of-range IDs skip replay writes and
+    zero the corresponding output rows. Output rows at or after starts[-1]
+    are also zero. Valid request lengths must fit the replay capacity.
+    """
+    import math
+    import torch
+
+    d = 128
+    if checkpoint.ndim != 4 or checkpoint.shape[2:] != (d, d):
+        raise ValueError("expected checkpoint [M,N,128,128]")
+    slots, heads, _, _ = checkpoint.shape
+    if qkv.ndim not in (2, 4) or pages.ndim != 1 or correction.ndim != 4:
+        raise ValueError("expected QKV rank 2 or 4, pages [B] and correction [R,N,S,128]")
+    tokens, batch = qkv.size(0), pages.numel()
+    rows, _, capacity, _ = correction.shape
+    if min(tokens, batch, slots, heads, capacity) <= 0 or rows < batch:
+        raise ValueError("expected nonempty QKV, pages, checkpoints and one replay row per request")
+    if qkv.device.type != "npu":
+        raise ValueError("expected NPU tensors")
+    if lower_bound is None or not math.isfinite(lower_bound) or not math.isfinite(norm_eps) or norm_eps <= 0:
+        raise ValueError("expected a finite decay bound and positive norm epsilon")
+    bf, fp, i32 = torch.bfloat16, torch.float32, torch.int32
+
+    def check(name, tensor, shape, dtypes, *, contiguous=True):
+        if tensor.shape != shape or tensor.dtype not in dtypes or tensor.device != qkv.device:
+            raise ValueError(f"expected {name} to have shape {shape} and dtype in {dtypes} on {qkv.device}")
+        if contiguous and not tensor.is_contiguous():
+            raise ValueError(f"expected contiguous {name}")
+
+    packed = 3 * heads * d
+    qkv_shape = (tokens, packed) if qkv.ndim == 2 else (tokens, 3, heads, d)
+    check("qkv", qkv, qkv_shape, (bf,))
+    check("raw_gate", raw_gate, (tokens, heads, d), (bf,))
+    check("output_gate", output_gate, (tokens, heads, d), (bf,))
+    check("beta_logits", beta_logits, (tokens, heads), (bf,), contiguous=False)
+    check("a_log", a_log, (heads,), (fp,))
+    check("bias", bias, (heads * d,), (fp,))
+    check("norm_weight", norm_weight, (d,), (bf, fp))
+    check("checkpoint", checkpoint, (slots, heads, d, d), (bf, fp), contiguous=False)
+    check("starts", starts, (batch + 1,), (i32,), contiguous=False)
+    check("pages", pages, (batch,), (i32,), contiguous=False)
+    check("correction", correction, (rows, heads, capacity, d), (fp,))
+    check("raw_key", raw_key, (rows, heads, capacity, 2 * d), (bf,))
+    check("decay_cache", decay_cache, (rows, heads, capacity, d), (bf,))
+    check("normalized_key_cache", normalized_key_cache, (rows, heads, capacity, d), (bf,))
+    records = (correction, raw_key, decay_cache, normalized_key_cache)
+    if any(tensor.requires_grad for tensor in records):
+        raise RuntimeError("glm_kda_verify_post_conv replay buffers must not require gradients")
+
+    # Keep each BF16 beta row aligned to the native kernel's 32-byte loads.
+    if heads % 16 == 0:
+        beta = beta_logits.contiguous()
+    else:
+        beta = qkv.new_empty((tokens, (heads + 15) // 16 * 16))
+        beta[:, :heads].copy_(beta_logits)
+    gated = _op("npu_glm_kda_verify_post_conv")(
+        qkv.view(tokens, 3, heads, d), raw_gate, output_gate, beta, a_log,
+        bias, norm_weight.float(), checkpoint, starts.contiguous(), pages.contiguous(),
+        correction, raw_key, decay_cache, normalized_key_cache, lower_bound, norm_eps, _current_stream_ptr())
+    _increment_version()(records)
+    return gated
+
+
+npu_glm_kda_verify_post_conv._fla_npu_inplace_contract = True
+
+
 def npu_mega_recurrent_kda_metadata(cu_seqlens, tokens):
     """Create the reusable TH schedule for one batch on the current NPU stream."""
     return _op("npu_mega_recurrent_kda_metadata")(cu_seqlens, tokens, _current_stream_ptr())

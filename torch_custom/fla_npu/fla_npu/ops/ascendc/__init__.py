@@ -27,6 +27,7 @@ from typing import Callable, Optional
 
 from ..._backend_policy import validate_backend_environment
 from . import _stable
+from ._glm_verify import npu_glm_kda_recover_ssm
 
 _ASCENDC_OPS = (
     "npu_fast_gelu_custom",
@@ -69,6 +70,7 @@ _ASCENDC_OPS = (
     "npu_recurrent_kda",
     "npu_mega_recurrent_kda",
     "npu_mega_recurrent_kda_metadata",
+    "npu_glm_kda_verify_post_conv",
 )
 
 BACKWARD_OPS = {
@@ -89,6 +91,7 @@ MUTATED_ARGUMENTS = {
     "npu_causal_conv1d": ("conv_states",),
     "npu_causal_conv1d_fn": ("conv_states",),
     "npu_causal_conv1d_update": ("conv_state",),
+    "npu_glm_kda_verify_post_conv": ("correction", "raw_key", "decay_cache", "normalized_key_cache"),
     "npu_recurrent_kda": ("initial_state",),
     "npu_mega_recurrent_kda": ("conv_state", "replay_u", "replay_k", "replay_decay"),
     "recurrent_gated_delta_rule": ("state",),
@@ -592,6 +595,7 @@ validate_backend_environment()
 _prepare_direct_runtime(raise_on_error=False)
 
 __all__ = [
+    "npu_glm_kda_recover_ssm",
     "FALLBACKS",
     "install_torch_npu_ops_compat",
     "BACKENDS",
